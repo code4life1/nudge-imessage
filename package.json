@@ -1,0 +1,21 @@
+{
+  "name": "nudge",
+  "version": "1.0.0",
+  "description": "An AI accountability coach that lives in your iMessage",
+  "type": "module",
+  "scripts": {
+    "start": "npx tsx src/index.ts",
+    "dev": "npx tsx --watch src/index.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.52.0",
+    "@photon-ai/imessage-kit": "^2.1.2",
+    "better-sqlite3": "^12.5.0",
+    "dotenv": "^16.4.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
