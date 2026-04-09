@@ -1,5 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
-import { join, dirname } from "path";
+import { getDb } from "./db";
 
 export interface Goal {
   id: number;
@@ -17,114 +16,169 @@ export interface ConversationMessage {
   timestamp: string;
 }
 
-interface StoreData {
-  goals: Goal[];
-  conversations: ConversationMessage[];
-  nextGoalId: number;
-}
-
-const DATA_PATH = join(dirname(new URL(import.meta.url).pathname), "..", "data", "nudge.json");
 const CONVERSATION_WINDOW = 20;
 
-function defaultData(): StoreData {
-  return { goals: [], conversations: [], nextGoalId: 1 };
+interface GoalRow {
+  id: number;
+  text: string;
+  created: string;
+  current_streak: number;
+  last_checkin_date: string | null;
+  active: number;
 }
 
-function load(): StoreData {
-  try {
-    if (!existsSync(DATA_PATH)) return defaultData();
-    return JSON.parse(readFileSync(DATA_PATH, "utf-8"));
-  } catch {
-    return defaultData();
-  }
-}
+function rowToGoal(row: GoalRow): Goal {
+  const db = getDb();
+  const checkins = db
+    .prepare("SELECT date, note FROM checkins WHERE goal_id = ? ORDER BY id")
+    .all(row.id) as { date: string; note: string }[];
 
-function save(data: StoreData): void {
-  const dir = dirname(DATA_PATH);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
+  return {
+    id: row.id,
+    text: row.text,
+    created: row.created,
+    checkins,
+    currentStreak: row.current_streak,
+    lastCheckinDate: row.last_checkin_date,
+    active: row.active === 1,
+  };
 }
 
 export function addGoal(text: string): Goal {
-  const data = load();
-  const goal: Goal = {
-    id: data.nextGoalId++,
+  const db = getDb();
+  const created = new Date().toISOString().split("T")[0];
+
+  const result = db
+    .prepare(
+      "INSERT INTO goals (text, created, current_streak, last_checkin_date, active) VALUES (?, ?, 0, NULL, 1)"
+    )
+    .run(text, created);
+
+  return {
+    id: Number(result.lastInsertRowid),
     text,
-    created: new Date().toISOString().split("T")[0],
+    created,
     checkins: [],
     currentStreak: 0,
     lastCheckinDate: null,
     active: true,
   };
-  data.goals.push(goal);
-  save(data);
-  return goal;
 }
 
 export function removeGoal(id: number): boolean {
-  const data = load();
-  const goal = data.goals.find((g) => g.id === id);
-  if (!goal) return false;
-  goal.active = false;
-  save(data);
-  return true;
+  const db = getDb();
+  const result = db
+    .prepare("UPDATE goals SET active = 0 WHERE id = ? AND active = 1")
+    .run(id);
+  return result.changes > 0;
 }
 
 export function checkin(goalId: number, note: string): Goal | null {
-  const data = load();
-  const goal = data.goals.find((g) => g.id === goalId && g.active);
-  if (!goal) return null;
-
+  const db = getDb();
   const today = new Date().toISOString().split("T")[0];
-  goal.checkins.push({ date: today, note });
+
+  const row = db
+    .prepare("SELECT * FROM goals WHERE id = ? AND active = 1")
+    .get(goalId) as GoalRow | undefined;
+
+  if (!row) return null;
+
+  // Insert check-in record
+  db.prepare("INSERT INTO checkins (goal_id, date, note) VALUES (?, ?, ?)").run(
+    goalId,
+    today,
+    note
+  );
 
   // Update streak
-  if (goal.lastCheckinDate) {
-    const last = new Date(goal.lastCheckinDate);
+  let newStreak: number;
+  if (row.last_checkin_date) {
+    const last = new Date(row.last_checkin_date);
     const now = new Date(today);
-    const diffDays = Math.floor((now.getTime() - last.getTime()) / (1000 * 60 * 60 * 24));
-    if (diffDays <= 1) {
-      goal.currentStreak++;
-    } else {
-      goal.currentStreak = 1;
-    }
+    const diffDays = Math.floor(
+      (now.getTime() - last.getTime()) / (1000 * 60 * 60 * 24)
+    );
+    newStreak = diffDays <= 1 ? row.current_streak + 1 : 1;
   } else {
-    goal.currentStreak = 1;
+    newStreak = 1;
   }
-  goal.lastCheckinDate = today;
 
-  save(data);
-  return goal;
+  db.prepare(
+    "UPDATE goals SET current_streak = ?, last_checkin_date = ? WHERE id = ?"
+  ).run(newStreak, today, goalId);
+
+  // Return the updated goal with checkins
+  const checkins = db
+    .prepare("SELECT date, note FROM checkins WHERE goal_id = ? ORDER BY id")
+    .all(goalId) as { date: string; note: string }[];
+
+  return {
+    id: row.id,
+    text: row.text,
+    created: row.created,
+    checkins,
+    currentStreak: newStreak,
+    lastCheckinDate: today,
+    active: true,
+  };
 }
 
 export function getActiveGoals(): Goal[] {
-  return load().goals.filter((g) => g.active);
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM goals WHERE active = 1")
+    .all() as GoalRow[];
+  return rows.map(rowToGoal);
 }
 
 export function getAllGoals(): Goal[] {
-  return load().goals;
+  const db = getDb();
+  const rows = db.prepare("SELECT * FROM goals").all() as GoalRow[];
+  return rows.map(rowToGoal);
 }
 
 export function getGoalById(id: number): Goal | null {
-  return load().goals.find((g) => g.id === id) ?? null;
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM goals WHERE id = ?")
+    .get(id) as GoalRow | undefined;
+  if (!row) return null;
+  return rowToGoal(row);
 }
 
-export function addConversation(role: "user" | "assistant", content: string): void {
-  const data = load();
-  data.conversations.push({
-    role,
-    content,
-    timestamp: new Date().toISOString(),
-  });
-  // Keep only last N messages to avoid unbounded growth
-  if (data.conversations.length > CONVERSATION_WINDOW * 3) {
-    data.conversations = data.conversations.slice(-CONVERSATION_WINDOW * 2);
+export function addConversation(
+  role: "user" | "assistant",
+  content: string
+): void {
+  const db = getDb();
+  const timestamp = new Date().toISOString();
+  db.prepare(
+    "INSERT INTO conversations (role, content, timestamp) VALUES (?, ?, ?)"
+  ).run(role, content, timestamp);
+
+  // Keep only the last N*3 messages to avoid unbounded growth
+  const maxRows = CONVERSATION_WINDOW * 3;
+  const count = (
+    db.prepare("SELECT COUNT(*) as cnt FROM conversations").get() as {
+      cnt: number;
+    }
+  ).cnt;
+  if (count > maxRows) {
+    const excess = count - CONVERSATION_WINDOW * 2;
+    db.prepare(
+      "DELETE FROM conversations WHERE id IN (SELECT id FROM conversations ORDER BY id LIMIT ?)"
+    ).run(excess);
   }
-  save(data);
 }
 
 export function getRecentConversations(): ConversationMessage[] {
-  return load().conversations.slice(-CONVERSATION_WINDOW);
+  const db = getDb();
+  const rows = db
+    .prepare(
+      "SELECT role, content, timestamp FROM conversations ORDER BY id DESC LIMIT ?"
+    )
+    .all(CONVERSATION_WINDOW) as ConversationMessage[];
+  return rows.reverse();
 }
 
 export function getGoalsSummary(): string {
@@ -133,8 +187,11 @@ export function getGoalsSummary(): string {
 
   return goals
     .map((g) => {
-      const streak = g.currentStreak > 0 ? ` (${g.currentStreak}-day streak)` : "";
-      const lastCheckin = g.lastCheckinDate ? ` — last check-in: ${g.lastCheckinDate}` : " — no check-ins yet";
+      const streak =
+        g.currentStreak > 0 ? ` (${g.currentStreak}-day streak)` : "";
+      const lastCheckin = g.lastCheckinDate
+        ? ` — last check-in: ${g.lastCheckinDate}`
+        : " — no check-ins yet";
       return `#${g.id}: ${g.text}${streak}${lastCheckin}`;
     })
     .join("\n");

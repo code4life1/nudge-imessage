@@ -1,6 +1,11 @@
 import "dotenv/config";
 import { IMessageSDK, MessageScheduler, definePlugin } from "@photon-ai/imessage-kit";
 import { handleMessage, generateCheckinPrompt } from "./agent";
+import { initDatabase, closeDatabase } from "./db";
+
+// ── Database initialization ────────────────────────────────────────
+initDatabase();
+console.log("Database initialized (SQLite with WAL mode).");
 
 // ── Config ──────────────────────────────────────────────────────────
 const MY_PHONE = process.env.MY_PHONE_NUMBER;
@@ -137,6 +142,7 @@ if (ENABLE_SCHEDULED) {
 process.on("SIGINT", async () => {
   console.log("\nNudge signing off.");
   sdk.stopWatching();
+  closeDatabase();
   await sdk.close();
   process.exit(0);
 });
