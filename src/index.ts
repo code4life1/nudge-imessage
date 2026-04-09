@@ -24,7 +24,8 @@ const nudgeLogger = definePlugin({
   name: "nudge-logger",
   onNewMessage: (msg) => {
     if (!msg.isFromMe) {
-      console.log(`[${new Date().toLocaleTimeString()}] ${msg.sender}: ${msg.text}`);
+      const textLength = msg.text?.length ?? 0;
+      console.log(`[${new Date().toLocaleTimeString()}] ${msg.sender}: [message, ${textLength} chars]`);
     }
   },
   onAfterSend: (to) => {

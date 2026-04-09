@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "fs";
 import { join, dirname } from "path";
 
 export interface Goal {
@@ -39,10 +39,36 @@ function load(): StoreData {
   }
 }
 
+// Simple write lock to prevent concurrent read-modify-write races
+let writeLock = false;
+const lockQueue: Array<() => void> = [];
+
+async function acquireLock(): Promise<void> {
+  if (!writeLock) {
+    writeLock = true;
+    return;
+  }
+  return new Promise((resolve) => {
+    lockQueue.push(() => {
+      writeLock = true;
+      resolve();
+    });
+  });
+}
+
+function releaseLock(): void {
+  if (lockQueue.length > 0) {
+    const next = lockQueue.shift()!;
+    next();
+  } else {
+    writeLock = false;
+  }
+}
+
 function save(data: StoreData): void {
   const dir = dirname(DATA_PATH);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(DATA_PATH, JSON.stringify(data, null, 2), { mode: 0o600 });
 }
 
 export function addGoal(text: string): Goal {
