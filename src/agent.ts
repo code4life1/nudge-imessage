@@ -11,7 +11,31 @@ import {
 } from "./store";
 import { getWeather } from "./weather";
 
-const anthropic = new Anthropic();
+// ── Input validation constants ─────────────────────────────────────
+const MAX_MESSAGE_LENGTH = 4000;
+const MAX_GOAL_TEXT_LENGTH = 500;
+const MAX_NOTE_LENGTH = 1000;
+
+// Strip control characters (keep newlines and tabs)
+function sanitizeInput(text: string): string {
+  return text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
+}
+
+function truncate(text: string, maxLength: number): string {
+  return text.length > maxLength ? text.slice(0, maxLength) : text;
+}
+
+// ── Lazy Anthropic client ──────────────────────────────────────────
+let _anthropic: Anthropic | null = null;
+function getAnthropicClient(): Anthropic {
+  if (!_anthropic) {
+    if (!process.env.ANTHROPIC_API_KEY) {
+      throw new Error("ANTHROPIC_API_KEY is not set");
+    }
+    _anthropic = new Anthropic();
+  }
+  return _anthropic;
+}
 
 const SYSTEM_PROMPT = `You are Nudge — a personal accountability coach who lives in iMessage.
 
@@ -105,19 +129,26 @@ const tools: Anthropic.Messages.Tool[] = [
   },
 ];
 
-function handleToolCall(
+async function handleToolCall(
   name: string,
   input: Record<string, unknown>,
   lat: number,
   lon: number
-): Promise<string> | string {
+): Promise<string> {
   switch (name) {
     case "add_goal": {
-      const goal = addGoal(input.text as string);
+      const text = typeof input.text === "string" ? input.text : "";
+      if (!text.trim()) return "Goal text cannot be empty.";
+      const sanitized = truncate(sanitizeInput(text), MAX_GOAL_TEXT_LENGTH);
+      const goal = await addGoal(sanitized);
       return `Goal #${goal.id} added: "${goal.text}"`;
     }
     case "log_checkin": {
-      const goal = checkin(input.goal_id as number, input.note as string);
+      const goalId = typeof input.goal_id === "number" ? input.goal_id : Number(input.goal_id);
+      if (!Number.isFinite(goalId) || goalId < 1) return "Invalid goal ID.";
+      const note = typeof input.note === "string" ? input.note : "";
+      const sanitizedNote = truncate(sanitizeInput(note), MAX_NOTE_LENGTH);
+      const goal = await checkin(goalId, sanitizedNote);
       if (!goal) return "Goal not found.";
       return `Checked in on goal #${goal.id}: "${goal.text}". Streak: ${goal.currentStreak} day(s).`;
     }
@@ -125,8 +156,10 @@ function handleToolCall(
       return getGoalsSummary();
     }
     case "remove_goal": {
-      const ok = removeGoal(input.goal_id as number);
-      return ok ? `Goal #${input.goal_id} removed.` : "Goal not found.";
+      const goalId = typeof input.goal_id === "number" ? input.goal_id : Number(input.goal_id);
+      if (!Number.isFinite(goalId) || goalId < 1) return "Invalid goal ID.";
+      const ok = await removeGoal(goalId);
+      return ok ? `Goal #${goalId} removed.` : "Goal not found.";
     }
     case "get_weather": {
       return getWeather(lat, lon);
@@ -141,8 +174,11 @@ export async function handleMessage(
   lat: number,
   lon: number
 ): Promise<string> {
+  // Sanitize and truncate user input
+  const sanitizedText = truncate(sanitizeInput(userText), MAX_MESSAGE_LENGTH);
+
   // Store user message
-  addConversation("user", userText);
+  await addConversation("user", sanitizedText);
 
   // Build messages array with conversation history
   const history = getRecentConversations();
@@ -160,6 +196,8 @@ export async function handleMessage(
   }));
 
   // Agentic loop — keep running until Claude stops calling tools
+  const anthropic = getAnthropicClient();
+
   let response = await anthropic.messages.create({
     model: "claude-sonnet-4-20250514",
     max_tokens: 300,
@@ -209,7 +247,7 @@ export async function handleMessage(
     .join("\n");
 
   // Store assistant response
-  addConversation("assistant", reply);
+  await addConversation("assistant", reply);
 
   return reply || "...";
 }
@@ -222,7 +260,8 @@ export async function generateCheckinPrompt(type: "morning" | "evening", lat: nu
 
   if (type === "morning") {
     const weather = await getWeather(lat, lon);
-    const response = await anthropic.messages.create({
+    const client = getAnthropicClient();
+    const response = await client.messages.create({
       model: "claude-sonnet-4-20250514",
       max_tokens: 250,
       system: SYSTEM_PROMPT,
@@ -237,12 +276,13 @@ export async function generateCheckinPrompt(type: "morning" | "evening", lat: nu
       .filter((b): b is Anthropic.Messages.TextBlock => b.type === "text")
       .map((b) => b.text)
       .join("\n");
-    addConversation("assistant", text);
+    await addConversation("assistant", text);
     return text;
   }
 
   // Evening
-  const response = await anthropic.messages.create({
+  const client = getAnthropicClient();
+  const response = await client.messages.create({
     model: "claude-sonnet-4-20250514",
     max_tokens: 250,
     system: SYSTEM_PROMPT,
@@ -257,6 +297,6 @@ export async function generateCheckinPrompt(type: "morning" | "evening", lat: nu
     .filter((b): b is Anthropic.Messages.TextBlock => b.type === "text")
     .map((b) => b.text)
     .join("\n");
-  addConversation("assistant", text);
+  await addConversation("assistant", text);
   return text;
 }

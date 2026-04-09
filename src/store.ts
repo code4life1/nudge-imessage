@@ -39,62 +39,103 @@ function load(): StoreData {
   }
 }
 
+// Simple write lock to prevent concurrent read-modify-write races
+let writeLock = false;
+const lockQueue: Array<() => void> = [];
+
+async function acquireLock(): Promise<void> {
+  if (!writeLock) {
+    writeLock = true;
+    return;
+  }
+  return new Promise((resolve) => {
+    lockQueue.push(() => {
+      writeLock = true;
+      resolve();
+    });
+  });
+}
+
+function releaseLock(): void {
+  if (lockQueue.length > 0) {
+    const next = lockQueue.shift()!;
+    next();
+  } else {
+    writeLock = false;
+  }
+}
+
 function save(data: StoreData): void {
   const dir = dirname(DATA_PATH);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(DATA_PATH, JSON.stringify(data, null, 2), { mode: 0o600 });
 }
 
-export function addGoal(text: string): Goal {
-  const data = load();
-  const goal: Goal = {
-    id: data.nextGoalId++,
-    text,
-    created: new Date().toISOString().split("T")[0],
-    checkins: [],
-    currentStreak: 0,
-    lastCheckinDate: null,
-    active: true,
-  };
-  data.goals.push(goal);
-  save(data);
-  return goal;
+export async function addGoal(text: string): Promise<Goal> {
+  await acquireLock();
+  try {
+    const data = load();
+    const goal: Goal = {
+      id: data.nextGoalId++,
+      text,
+      created: new Date().toISOString().split("T")[0],
+      checkins: [],
+      currentStreak: 0,
+      lastCheckinDate: null,
+      active: true,
+    };
+    data.goals.push(goal);
+    save(data);
+    return goal;
+  } finally {
+    releaseLock();
+  }
 }
 
-export function removeGoal(id: number): boolean {
-  const data = load();
-  const goal = data.goals.find((g) => g.id === id);
-  if (!goal) return false;
-  goal.active = false;
-  save(data);
-  return true;
+export async function removeGoal(id: number): Promise<boolean> {
+  await acquireLock();
+  try {
+    const data = load();
+    const goal = data.goals.find((g) => g.id === id);
+    if (!goal) return false;
+    goal.active = false;
+    save(data);
+    return true;
+  } finally {
+    releaseLock();
+  }
 }
 
-export function checkin(goalId: number, note: string): Goal | null {
-  const data = load();
-  const goal = data.goals.find((g) => g.id === goalId && g.active);
-  if (!goal) return null;
+export async function checkin(goalId: number, note: string): Promise<Goal | null> {
+  await acquireLock();
+  try {
+    const data = load();
+    const goal = data.goals.find((g) => g.id === goalId && g.active);
+    if (!goal) return null;
 
-  const today = new Date().toISOString().split("T")[0];
-  goal.checkins.push({ date: today, note });
+    const today = new Date().toISOString().split("T")[0];
+    goal.checkins.push({ date: today, note });
 
-  // Update streak
-  if (goal.lastCheckinDate) {
-    const last = new Date(goal.lastCheckinDate);
-    const now = new Date(today);
-    const diffDays = Math.floor((now.getTime() - last.getTime()) / (1000 * 60 * 60 * 24));
-    if (diffDays <= 1) {
-      goal.currentStreak++;
+    // Update streak
+    if (goal.lastCheckinDate) {
+      const last = new Date(goal.lastCheckinDate);
+      const now = new Date(today);
+      const diffDays = Math.floor((now.getTime() - last.getTime()) / (1000 * 60 * 60 * 24));
+      if (diffDays <= 1) {
+        goal.currentStreak++;
+      } else {
+        goal.currentStreak = 1;
+      }
     } else {
       goal.currentStreak = 1;
     }
-  } else {
-    goal.currentStreak = 1;
-  }
-  goal.lastCheckinDate = today;
+    goal.lastCheckinDate = today;
 
-  save(data);
-  return goal;
+    save(data);
+    return goal;
+  } finally {
+    releaseLock();
+  }
 }
 
 export function getActiveGoals(): Goal[] {
@@ -109,18 +150,23 @@ export function getGoalById(id: number): Goal | null {
   return load().goals.find((g) => g.id === id) ?? null;
 }
 
-export function addConversation(role: "user" | "assistant", content: string): void {
-  const data = load();
-  data.conversations.push({
-    role,
-    content,
-    timestamp: new Date().toISOString(),
-  });
-  // Keep only last N messages to avoid unbounded growth
-  if (data.conversations.length > CONVERSATION_WINDOW * 3) {
-    data.conversations = data.conversations.slice(-CONVERSATION_WINDOW * 2);
+export async function addConversation(role: "user" | "assistant", content: string): Promise<void> {
+  await acquireLock();
+  try {
+    const data = load();
+    data.conversations.push({
+      role,
+      content,
+      timestamp: new Date().toISOString(),
+    });
+    // Keep only last N messages to avoid unbounded growth
+    if (data.conversations.length > CONVERSATION_WINDOW * 3) {
+      data.conversations = data.conversations.slice(-CONVERSATION_WINDOW * 2);
+    }
+    save(data);
+  } finally {
+    releaseLock();
   }
-  save(data);
 }
 
 export function getRecentConversations(): ConversationMessage[] {
