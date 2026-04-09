@@ -129,18 +129,18 @@ const tools: Anthropic.Messages.Tool[] = [
   },
 ];
 
-function handleToolCall(
+async function handleToolCall(
   name: string,
   input: Record<string, unknown>,
   lat: number,
   lon: number
-): Promise<string> | string {
+): Promise<string> {
   switch (name) {
     case "add_goal": {
       const text = typeof input.text === "string" ? input.text : "";
       if (!text.trim()) return "Goal text cannot be empty.";
       const sanitized = truncate(sanitizeInput(text), MAX_GOAL_TEXT_LENGTH);
-      const goal = addGoal(sanitized);
+      const goal = await addGoal(sanitized);
       return `Goal #${goal.id} added: "${goal.text}"`;
     }
     case "log_checkin": {
@@ -148,7 +148,7 @@ function handleToolCall(
       if (!Number.isFinite(goalId) || goalId < 1) return "Invalid goal ID.";
       const note = typeof input.note === "string" ? input.note : "";
       const sanitizedNote = truncate(sanitizeInput(note), MAX_NOTE_LENGTH);
-      const goal = checkin(goalId, sanitizedNote);
+      const goal = await checkin(goalId, sanitizedNote);
       if (!goal) return "Goal not found.";
       return `Checked in on goal #${goal.id}: "${goal.text}". Streak: ${goal.currentStreak} day(s).`;
     }
@@ -158,7 +158,7 @@ function handleToolCall(
     case "remove_goal": {
       const goalId = typeof input.goal_id === "number" ? input.goal_id : Number(input.goal_id);
       if (!Number.isFinite(goalId) || goalId < 1) return "Invalid goal ID.";
-      const ok = removeGoal(goalId);
+      const ok = await removeGoal(goalId);
       return ok ? `Goal #${goalId} removed.` : "Goal not found.";
     }
     case "get_weather": {
@@ -178,7 +178,7 @@ export async function handleMessage(
   const sanitizedText = truncate(sanitizeInput(userText), MAX_MESSAGE_LENGTH);
 
   // Store user message
-  addConversation("user", sanitizedText);
+  await addConversation("user", sanitizedText);
 
   // Build messages array with conversation history
   const history = getRecentConversations();
@@ -247,7 +247,7 @@ export async function handleMessage(
     .join("\n");
 
   // Store assistant response
-  addConversation("assistant", reply);
+  await addConversation("assistant", reply);
 
   return reply || "...";
 }
@@ -276,7 +276,7 @@ export async function generateCheckinPrompt(type: "morning" | "evening", lat: nu
       .filter((b): b is Anthropic.Messages.TextBlock => b.type === "text")
       .map((b) => b.text)
       .join("\n");
-    addConversation("assistant", text);
+    await addConversation("assistant", text);
     return text;
   }
 
@@ -297,6 +297,6 @@ export async function generateCheckinPrompt(type: "morning" | "evening", lat: nu
     .filter((b): b is Anthropic.Messages.TextBlock => b.type === "text")
     .map((b) => b.text)
     .join("\n");
-  addConversation("assistant", text);
+  await addConversation("assistant", text);
   return text;
 }
